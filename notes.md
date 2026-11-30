@@ -28,3 +28,5 @@
 - Phase 2 (Step 1): Implemented LlmClient interface, LlmClientException, and GeminiClient (Java 21 HttpClient + Jackson, x-goog-api-key header) with offline JUnit 5 unit tests.
 
 - Phase 2 (Step 2): Implemented InvestigationReport record and InvestigatorAgent with log correlation, Markdown-fence stripping, strict validation, and anti-data-leakage prompt checks (all offline JUnit 5 tests passing).
+
+- Phase 3 (eval): Implemented EvaluationSummary, ScenarioEvalResult, IncidentEvaluator (keyword root-cause matching, per-scenario error isolation, formatted report), and 5 offline JUnit 5 tests (28 total passing).
