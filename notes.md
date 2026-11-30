@@ -30,3 +30,5 @@
 - Phase 2 (Step 2): Implemented InvestigationReport record and InvestigatorAgent with log correlation, Markdown-fence stripping, strict validation, and anti-data-leakage prompt checks (all offline JUnit 5 tests passing).
 
 - Phase 3 (eval): Implemented EvaluationSummary, ScenarioEvalResult, IncidentEvaluator (keyword root-cause matching, per-scenario error isolation, formatted report), and 5 offline JUnit 5 tests (28 total passing).
+
+- Phase 3 (CLI Runner): Implemented Main.java to run end-to-end evaluation across all 3 seeded scenarios with GeminiClient and print formatted report.
