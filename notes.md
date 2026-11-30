@@ -32,3 +32,5 @@
 - Phase 3 (eval): Implemented EvaluationSummary, ScenarioEvalResult, IncidentEvaluator (keyword root-cause matching, per-scenario error isolation, formatted report), and 5 offline JUnit 5 tests (28 total passing).
 
 - Phase 3 (CLI Runner): Implemented Main.java to run end-to-end evaluation across all 3 seeded scenarios with GeminiClient and print formatted report.
+
+- End-to-End Run: Switched default model to gemini-3.5-flash-lite (with GEMINI_MODEL env override), added error details to report, and verified 3/3 (100%) root-cause accuracy on seeded scenarios.

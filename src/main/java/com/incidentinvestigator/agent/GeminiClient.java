@@ -17,7 +17,7 @@ import java.util.Map;
  */
 public class GeminiClient implements LlmClient {
 
-    private static final String DEFAULT_MODEL = "gemini-2.5-flash";
+    private static final String DEFAULT_MODEL = "gemini-3.5-flash-lite";
     private static final String DEFAULT_ENDPOINT_TEMPLATE = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent";
 
     private final HttpClient httpClient;
@@ -26,11 +26,19 @@ public class GeminiClient implements LlmClient {
     private final String endpointUrl;
     private final ObjectMapper objectMapper;
 
+    private static String resolveDefaultModel() {
+        String envModel = System.getenv("GEMINI_MODEL");
+        if (envModel != null && !envModel.trim().isEmpty()) {
+            return envModel.trim();
+        }
+        return DEFAULT_MODEL;
+    }
+
     /**
      * Constructs a GeminiClient reading credentials from GEMINI_API_KEY environment variable.
      */
     public GeminiClient() {
-        this(DEFAULT_MODEL);
+        this(resolveDefaultModel());
     }
 
     /**
@@ -40,12 +48,12 @@ public class GeminiClient implements LlmClient {
      */
     public GeminiClient(String modelName) {
         this(
-                modelName,
+                (modelName == null || modelName.trim().isEmpty()) ? resolveDefaultModel() : modelName,
                 System.getenv("GEMINI_API_KEY"),
                 HttpClient.newBuilder()
                         .connectTimeout(Duration.ofSeconds(10))
                         .build(),
-                String.format(DEFAULT_ENDPOINT_TEMPLATE, modelName)
+                String.format(DEFAULT_ENDPOINT_TEMPLATE, (modelName == null || modelName.trim().isEmpty()) ? resolveDefaultModel() : modelName)
         );
     }
 

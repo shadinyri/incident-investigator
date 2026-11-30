@@ -149,6 +149,20 @@ public class IncidentEvaluator {
                     status
             ));
         }
+
+        boolean hasErrors = summary.results().stream()
+                .anyMatch(r -> r.error() != null && !r.error().trim().isEmpty());
+
+        if (hasErrors) {
+            sb.append("----------------------------------------------------------------------------------------\n");
+            sb.append("Errors:\n");
+            for (ScenarioEvalResult r : summary.results()) {
+                if (r.error() != null && !r.error().trim().isEmpty()) {
+                    sb.append(String.format("  - [%s] %s: %s\n", r.scenarioType(), r.scenarioName(), r.error()));
+                }
+            }
+        }
+
         sb.append("========================================================================================\n");
         return sb.toString();
     }
