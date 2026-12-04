@@ -58,30 +58,34 @@ class GeminiClientTest {
         String result = client.generate("Analyze this log");
 
         assertEquals("Analysis complete: No incident detected.", result);
-        assertNotNull(stubClient.capturedRequest);
-        assertEquals("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", stubClient.capturedRequest.uri().toString());
-        assertEquals("test-api-key", stubClient.capturedRequest.headers().firstValue("x-goog-api-key").orElse(null));
-        assertEquals("application/json", stubClient.capturedRequest.headers().firstValue("Content-Type").orElse(null));
+        assertNotNull(stubClient.capturedRequest());
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", stubClient.capturedRequest().uri().toString());
+        assertEquals("test-api-key", stubClient.capturedRequest().headers().firstValue("x-goog-api-key").orElse(null));
+        assertEquals("application/json", stubClient.capturedRequest().headers().firstValue("Content-Type").orElse(null));
     }
 
     @Test
     @DisplayName("Throw LlmClientException on HTTP 429 Too Many Requests")
     void testHttpError429() {
         StubHttpClient stubClient = new StubHttpClient(429, "Rate limit exceeded", null);
-        GeminiClient client = new GeminiClient("gemini-2.5-flash", "test-api-key", stubClient, "https://localhost/api");
+        TestSleeper testSleeper = new TestSleeper();
+        GeminiClient client = new GeminiClient("gemini-2.5-flash", "test-api-key", stubClient, "https://localhost/api", testSleeper, 1000L);
 
         LlmClientException ex = assertThrows(LlmClientException.class, () -> client.generate("test"));
         assertTrue(ex.getMessage().contains("429"));
+        assertEquals(3, testSleeper.getSleepDelays().size());
     }
 
     @Test
     @DisplayName("Throw LlmClientException on HTTP 500 Internal Server Error")
     void testHttpError500() {
         StubHttpClient stubClient = new StubHttpClient(500, "Internal Server Error", null);
-        GeminiClient client = new GeminiClient("gemini-2.5-flash", "test-api-key", stubClient, "https://localhost/api");
+        TestSleeper testSleeper = new TestSleeper();
+        GeminiClient client = new GeminiClient("gemini-2.5-flash", "test-api-key", stubClient, "https://localhost/api", testSleeper, 1000L);
 
         LlmClientException ex = assertThrows(LlmClientException.class, () -> client.generate("test"));
         assertTrue(ex.getMessage().contains("500"));
+        assertEquals(3, testSleeper.getSleepDelays().size());
     }
 
     @Test
@@ -128,8 +132,8 @@ class GeminiClientTest {
 
         client.generate(messages, tools);
 
-        assertNotNull(stubClient.capturedRequest);
-        String requestBody = getBodyAsString(stubClient.capturedRequest);
+        assertNotNull(stubClient.capturedRequest());
+        String requestBody = getBodyAsString(stubClient.capturedRequest());
         assertTrue(requestBody.contains("contents"));
         assertTrue(requestBody.contains("Investigate alert"));
         assertTrue(requestBody.contains("functionCall"));
@@ -209,6 +213,99 @@ class GeminiClientTest {
         assertTrue(response.toolCalls().isEmpty());
     }
 
+    @Test
+    @DisplayName("Retry on 429 twice then succeed on 200 with exponential backoff delays")
+    void testRetry429ThenSuccess() throws Exception {
+        String successJson = """
+                {
+                  "candidates": [
+                    {
+                      "content": {
+                        "parts": [
+                          {
+                            "text": "Success after retry"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+                """;
+
+        List<Object> responses = List.of(
+                new StubHttpResponse<>(429, "Too Many Requests"),
+                new StubHttpResponse<>(429, "Too Many Requests"),
+                new StubHttpResponse<>(200, successJson)
+        );
+
+        StubHttpClient stubClient = new StubHttpClient(responses);
+        TestSleeper testSleeper = new TestSleeper();
+        GeminiClient client = new GeminiClient(
+                "gemini-2.5-flash",
+                "test-api-key",
+                stubClient,
+                "https://localhost/api",
+                testSleeper,
+                1000L
+        );
+
+        String result = client.generate("test");
+
+        assertEquals("Success after retry", result);
+        assertEquals(2, testSleeper.getSleepDelays().size());
+        assertEquals(List.of(1000L, 2000L), testSleeper.getSleepDelays());
+    }
+
+    @Test
+    @DisplayName("Exhaust 3 retries on persistent 503 Service Unavailable and throw LlmClientException")
+    void testRetry503Exhaustion() {
+        List<Object> responses = List.of(
+                new StubHttpResponse<>(503, "Service Unavailable"),
+                new StubHttpResponse<>(503, "Service Unavailable"),
+                new StubHttpResponse<>(503, "Service Unavailable"),
+                new StubHttpResponse<>(503, "Service Unavailable")
+        );
+
+        StubHttpClient stubClient = new StubHttpClient(responses);
+        TestSleeper testSleeper = new TestSleeper();
+        GeminiClient client = new GeminiClient(
+                "gemini-2.5-flash",
+                "test-api-key",
+                stubClient,
+                "https://localhost/api",
+                testSleeper,
+                1000L
+        );
+
+        LlmClientException ex = assertThrows(LlmClientException.class, () -> client.generate("test"));
+        assertTrue(ex.getMessage().contains("503"));
+        assertEquals(3, testSleeper.getSleepDelays().size());
+        assertEquals(List.of(1000L, 2000L, 4000L), testSleeper.getSleepDelays());
+    }
+
+    @Test
+    @DisplayName("Fail fast on HTTP 400 Bad Request with 0 retries")
+    void testFailFast400() {
+        List<Object> responses = List.of(
+                new StubHttpResponse<>(400, "Bad Request")
+        );
+
+        StubHttpClient stubClient = new StubHttpClient(responses);
+        TestSleeper testSleeper = new TestSleeper();
+        GeminiClient client = new GeminiClient(
+                "gemini-2.5-flash",
+                "test-api-key",
+                stubClient,
+                "https://localhost/api",
+                testSleeper,
+                1000L
+        );
+
+        LlmClientException ex = assertThrows(LlmClientException.class, () -> client.generate("test"));
+        assertTrue(ex.getMessage().contains("400"));
+        assertTrue(testSleeper.getSleepDelays().isEmpty());
+    }
+
     private String getBodyAsString(HttpRequest request) {
         if (request.bodyPublisher().isEmpty()) return "";
         try {
@@ -251,45 +348,67 @@ class GeminiClientTest {
         Thread.interrupted();
     }
 
+    // Test Sleeper for verifying backoff delays
+    private static class TestSleeper implements GeminiClient.Sleeper {
+        private final List<Long> sleepDelays = new java.util.ArrayList<>();
+
+        @Override
+        public void sleep(long millis) {
+            sleepDelays.add(millis);
+        }
+
+        public List<Long> getSleepDelays() {
+            return sleepDelays;
+        }
+    }
+
     // Stub HttpClient for unit testing
     private static class StubHttpClient extends HttpClient {
-        private final int statusCode;
-        private final String responseBody;
-        private final IOException ioException;
-        private final InterruptedException interruptedException;
-        private HttpRequest capturedRequest;
+        private final List<Object> responsesOrExceptions;
+        private int callCount = 0;
+        private final List<HttpRequest> capturedRequests = new java.util.ArrayList<>();
+
+        StubHttpClient(List<Object> responsesOrExceptions) {
+            this.responsesOrExceptions = responsesOrExceptions;
+        }
 
         StubHttpClient(int statusCode, String responseBody, IOException ioException) {
-            this.statusCode = statusCode;
-            this.responseBody = responseBody;
-            this.ioException = ioException;
-            this.interruptedException = null;
+            if (ioException != null) {
+                this.responsesOrExceptions = List.of(ioException);
+            } else {
+                this.responsesOrExceptions = List.of(new StubHttpResponse<>(statusCode, responseBody, null));
+            }
         }
 
         StubHttpClient(IOException ioException) {
-            this.statusCode = 0;
-            this.responseBody = null;
-            this.ioException = ioException;
-            this.interruptedException = null;
+            this.responsesOrExceptions = List.of(ioException);
         }
 
         StubHttpClient(InterruptedException interruptedException) {
-            this.statusCode = 0;
-            this.responseBody = null;
-            this.ioException = null;
-            this.interruptedException = interruptedException;
+            this.responsesOrExceptions = List.of(interruptedException);
+        }
+
+        public HttpRequest capturedRequest() {
+            return capturedRequests.isEmpty() ? null : capturedRequests.get(0);
         }
 
         @Override
         public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> responseBodyHandler) throws IOException, InterruptedException {
-            this.capturedRequest = request;
-            if (ioException != null) {
-                throw ioException;
+            capturedRequests.add(request);
+            if (responsesOrExceptions.isEmpty()) {
+                throw new IOException("No stub responses configured");
             }
-            if (interruptedException != null) {
-                throw interruptedException;
+            int index = Math.min(callCount++, responsesOrExceptions.size() - 1);
+            Object obj = responsesOrExceptions.get(index);
+            if (obj instanceof IOException) {
+                throw (IOException) obj;
             }
-            return new StubHttpResponse<>(statusCode, responseBody, request);
+            if (obj instanceof InterruptedException) {
+                throw (InterruptedException) obj;
+            }
+            @SuppressWarnings("unchecked")
+            HttpResponse<T> resp = (HttpResponse<T>) obj;
+            return resp;
         }
 
         @Override
@@ -359,6 +478,10 @@ class GeminiClientTest {
             this.request = request;
         }
 
+        StubHttpResponse(int statusCode, String body) {
+            this(statusCode, body, null);
+        }
+
         @Override
         public int statusCode() {
             return statusCode;
@@ -392,7 +515,7 @@ class GeminiClientTest {
 
         @Override
         public URI uri() {
-            return request.uri();
+            return request != null ? request.uri() : URI.create("https://localhost/api");
         }
 
         @Override

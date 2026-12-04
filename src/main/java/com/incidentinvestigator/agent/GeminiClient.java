@@ -20,11 +20,21 @@ public class GeminiClient implements LlmClient {
     private static final String DEFAULT_MODEL = "gemini-3.5-flash-lite";
     private static final String DEFAULT_ENDPOINT_TEMPLATE = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent";
 
+    /**
+     * Functional interface for sleeping between retries, enabling testable delay assertions.
+     */
+    @FunctionalInterface
+    interface Sleeper {
+        void sleep(long millis) throws InterruptedException;
+    }
+
     private final HttpClient httpClient;
     private final String apiKey;
     private final String modelName;
     private final String endpointUrl;
     private final ObjectMapper objectMapper;
+    private final Sleeper sleeper;
+    private final long baseDelayMs;
 
     private static String resolveDefaultModel() {
         String envModel = System.getenv("GEMINI_MODEL");
@@ -61,6 +71,13 @@ public class GeminiClient implements LlmClient {
      * Package-private constructor for dependency injection and testing.
      */
     GeminiClient(String modelName, String apiKey, HttpClient httpClient, String endpointUrl) {
+        this(modelName, apiKey, httpClient, endpointUrl, Thread::sleep, 1000L);
+    }
+
+    /**
+     * Package-private constructor for dependency injection and testing with custom sleeper and base delay.
+     */
+    GeminiClient(String modelName, String apiKey, HttpClient httpClient, String endpointUrl, Sleeper sleeper, long baseDelayMs) {
         if (apiKey == null || apiKey.trim().isEmpty()) {
             throw new LlmClientException("Gemini API key is missing or blank. Please set the GEMINI_API_KEY environment variable.");
         }
@@ -72,6 +89,8 @@ public class GeminiClient implements LlmClient {
         this.httpClient = httpClient != null ? httpClient : HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
         this.endpointUrl = endpointUrl != null ? endpointUrl : String.format(DEFAULT_ENDPOINT_TEMPLATE, modelName);
         this.objectMapper = new ObjectMapper();
+        this.sleeper = sleeper != null ? sleeper : Thread::sleep;
+        this.baseDelayMs = baseDelayMs > 0 ? baseDelayMs : 1000L;
     }
 
     @Override
@@ -156,27 +175,60 @@ public class GeminiClient implements LlmClient {
                     .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
                     .build();
 
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            return sendWithRetry(request);
 
-            int statusCode = response.statusCode();
-            String responseBody = response.body();
-
-            if (statusCode < 200 || statusCode >= 300) {
-                throw new LlmClientException("Gemini API request failed with HTTP status " + statusCode + ": " + responseBody);
-            }
-
-            return parseLlmResponse(responseBody);
-
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new LlmClientException("Gemini API request was interrupted", e);
-        } catch (IOException e) {
-            throw new LlmClientException("Gemini API network or I/O error occurred", e);
+        } catch (LlmClientException e) {
+            throw e;
         } catch (Exception e) {
-            if (e instanceof LlmClientException) {
-                throw (LlmClientException) e;
-            }
             throw new LlmClientException("Failed to generate content from Gemini API", e);
+        }
+    }
+
+    private LlmResponse sendWithRetry(HttpRequest request) {
+        int maxRetries = 3;
+
+        for (int attempt = 0; ; attempt++) {
+            try {
+                HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+
+                int statusCode = response.statusCode();
+                String responseBody = response.body();
+
+                if (statusCode >= 200 && statusCode < 300) {
+                    return parseLlmResponse(responseBody);
+                }
+
+                boolean isRateLimit = (statusCode == 429);
+                boolean isServerError = (statusCode >= 500 && statusCode <= 599);
+
+                if ((isRateLimit || isServerError) && attempt < maxRetries) {
+                    long delay = baseDelayMs * (1L << attempt);
+                    sleeper.sleep(delay);
+                    continue;
+                }
+
+                throw new LlmClientException("Gemini API request failed with HTTP status " + statusCode + ": " + responseBody);
+
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new LlmClientException("Gemini API request was interrupted", e);
+            } catch (IOException e) {
+                if (attempt < maxRetries) {
+                    try {
+                        long delay = baseDelayMs * (1L << attempt);
+                        sleeper.sleep(delay);
+                        continue;
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new LlmClientException("Gemini API request was interrupted", ie);
+                    }
+                }
+                throw new LlmClientException("Gemini API network or I/O error occurred", e);
+            } catch (LlmClientException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new LlmClientException("Failed to generate content from Gemini API", e);
+            }
         }
     }
 
