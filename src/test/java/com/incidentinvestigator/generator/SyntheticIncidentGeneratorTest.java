@@ -59,4 +59,16 @@ class SyntheticIncidentGeneratorTest {
         long maxCount = scenario.metrics().stream().filter(m -> m.value() == 50.0).count();
         assertTrue(maxCount > 0, "Should hit max pool size of 50");
     }
+
+    @Test
+    @DisplayName("Verify HEALTHY scenario contents")
+    void testHealthyScenario() {
+        SyntheticIncidentGenerator gen = new SyntheticIncidentGenerator(42L);
+        IncidentScenario scenario = gen.generate(ScenarioType.HEALTHY);
+
+        assertEquals(ScenarioType.HEALTHY, scenario.type());
+        assertFalse(scenario.metrics().isEmpty());
+        assertTrue(scenario.logs().stream().allMatch(l -> "INFO".equalsIgnoreCase(l.level())));
+        assertTrue(scenario.groundTruthCause().contains("No incident"));
+    }
 }

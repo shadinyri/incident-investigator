@@ -110,6 +110,7 @@ public class IncidentEvaluator {
             case LATENCY_SPIKE -> lower.contains("auth") || lower.contains("timeout") || lower.contains("upstream") || lower.contains("retry") || lower.contains("latency");
             case MEMORY_LEAK -> lower.contains("memory") || lower.contains("leak") || lower.contains("filehandle") || lower.contains("heap") || lower.contains("exhaustion") || lower.contains("gc");
             case DB_POOL_EXHAUSTION -> lower.contains("database") || lower.contains("pool") || lower.contains("connection") || lower.contains("jdbc") || lower.contains("exhausted") || lower.contains("surge");
+            case HEALTHY -> lower.contains("no incident") || lower.contains("normal") || lower.contains("healthy") || lower.contains("operating normally") || lower.contains("no anomaly") || lower.contains("no anomalies") || lower.contains("nominal");
         };
     }
 

@@ -217,4 +217,30 @@ class IncidentEvaluatorTest {
         assertTrue(report.contains("Average Confidence   : 0.89"));
         assertTrue(report.contains("MEMORY_LEAK"));
     }
+
+    @Test
+    @DisplayName("Evaluate healthy scenario successfully")
+    void testEvaluateHealthyScenario() {
+        String jsonResponse = """
+                {
+                  "rootCause": "No incident detected; system operating normally.",
+                  "confidence": 0.95,
+                  "evidence": ["Stable metrics"],
+                  "recommendedAction": "Monitor"
+                }
+                """;
+        LlmClient stubLlm = prompt -> jsonResponse;
+        RollingZScoreDetector detector = new RollingZScoreDetector(5, 2.0);
+        InvestigatorAgent agent = new InvestigatorAgent(stubLlm);
+        IncidentEvaluator evaluator = new IncidentEvaluator(detector, agent);
+
+        IncidentScenario scenario = createTestScenario(ScenarioType.HEALTHY, "Healthy Test", 10.0);
+        EvaluationSummary summary = evaluator.evaluate(List.of(scenario));
+
+        assertEquals(1, summary.totalScenarios());
+        assertEquals(1, summary.rootCauseMatchedCount());
+        assertEquals(1.0, summary.accuracy());
+        assertTrue(summary.results().get(0).rootCauseMatched());
+        assertNull(summary.results().get(0).error());
+    }
 }

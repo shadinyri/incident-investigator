@@ -19,6 +19,7 @@ public class SyntheticIncidentGenerator implements IncidentGenerator {
             case LATENCY_SPIKE -> generateLatencySpike();
             case MEMORY_LEAK -> generateMemoryLeak();
             case DB_POOL_EXHAUSTION -> generateDbPoolExhaustion();
+            case HEALTHY -> generateHealthy();
         };
     }
 
@@ -114,5 +115,33 @@ public class SyntheticIncidentGenerator implements IncidentGenerator {
         }
 
         return new IncidentScenario(ScenarioType.DB_POOL_EXHAUSTION, name, groundTruth, metrics, logs, deployments);
+    }
+
+    private IncidentScenario generateHealthy() {
+        String name = "Normal Routine Operations in API Gateway";
+        String groundTruth = "No incident; system operating normally with standard baseline noise.";
+        List<MetricPoint> metrics = new ArrayList<>();
+        List<LogEntry> logs = new ArrayList<>();
+        List<DeploymentEvent> deployments = new ArrayList<>();
+        Instant start = Instant.parse("2026-11-30T10:00:00Z");
+
+        deployments.add(new DeploymentEvent(
+                start.minus(Duration.ofHours(3)),
+                "api-gateway",
+                "v1.0.0",
+                "Routine dependency update and configuration refresh"
+        ));
+
+        // 100 points of stable metric noise (baseline 50-60ms, no spikes)
+        for (int i = 0; i < 100; i++) {
+            Instant ts = start.plus(Duration.ofMinutes(i));
+            double value = 50 + random.nextDouble() * 10; // stable noise 50-60ms
+            metrics.add(new MetricPoint("latency", ts, value));
+            if (i % 25 == 0) {
+                logs.add(new LogEntry(ts, "INFO", "Request processed successfully", "api-gateway"));
+            }
+        }
+
+        return new IncidentScenario(ScenarioType.HEALTHY, name, groundTruth, metrics, logs, deployments);
     }
 }
