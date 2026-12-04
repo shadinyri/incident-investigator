@@ -1,14 +1,18 @@
 package com.incidentinvestigator.agent;
 
 import com.incidentinvestigator.detector.Anomaly;
+import com.incidentinvestigator.generator.DeploymentEvent;
 import com.incidentinvestigator.generator.IncidentScenario;
 import com.incidentinvestigator.generator.LogEntry;
+import com.incidentinvestigator.generator.MetricPoint;
 import com.incidentinvestigator.generator.ScenarioType;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -212,6 +216,152 @@ class InvestigatorAgentTest {
         assertThrows(LlmClientException.class, () -> agent2.investigate(scenario, List.of(anomaly)));
     }
 
+    @Test
+    @DisplayName("Successfully execute normal tool sequence (queryLogs, getMetrics, recentDeployments) and return report")
+    void testNormalToolSequence() {
+        String finalJson = """
+                {
+                  "rootCause": "Database connection pool exhausted",
+                  "confidence": 0.95,
+                  "evidence": ["queryLogs result", "getMetrics result", "recentDeployments result"],
+                  "recommendedAction": "Scale pool"
+                }
+                """;
+
+        Instant now = Instant.now();
+        List<LlmResponse> responses = List.of(
+                new LlmResponse(null, List.of(
+                        new ToolCall("1", "queryLogs", Map.of("service", "db", "from", now.minusSeconds(60).toString(), "to", now.toString())),
+                        new ToolCall("2", "getMetrics", Map.of("metric", "db.connections", "window", "5m")),
+                        new ToolCall("3", "recentDeployments", Map.of())
+                )),
+                new LlmResponse(finalJson)
+        );
+
+        StubToolLlmClient stubLlm = new StubToolLlmClient(responses);
+        InvestigatorAgent agent = new InvestigatorAgent(stubLlm);
+
+        IncidentScenario scenario = new IncidentScenario(
+                ScenarioType.DB_POOL_EXHAUSTION,
+                "DB Scenario",
+                "SecretTruth",
+                List.of(new MetricPoint("db.connections", now, 100.0)),
+                List.of(new LogEntry(now, "ERROR", "Connection failed", "db")),
+                List.of(new DeploymentEvent(now.minusSeconds(300), "db", "v1.1", "Update config"))
+        );
+
+        Anomaly anomaly = new Anomaly("db.connections", now, 100.0, 4.0);
+        InvestigationReport report = agent.investigate(scenario, List.of(anomaly));
+
+        assertEquals("Database connection pool exhausted", report.rootCause());
+        assertEquals(0.95, report.confidence());
+        assertEquals(3, report.evidence().size());
+        assertEquals("Scale pool", report.recommendedAction());
+    }
+
+    @Test
+    @DisplayName("Throw LlmClientException when max tool-calling steps (6) exceeded")
+    void testMaxToolCallingStepsExceeded() {
+        Instant now = Instant.now();
+        List<LlmResponse> responses = new ArrayList<>();
+        // 7 steps of tool calls
+        for (int i = 0; i < 7; i++) {
+            responses.add(new LlmResponse(null, List.of(
+                    new ToolCall("call-" + i, "recentDeployments", Map.of())
+            )));
+        }
+
+        StubToolLlmClient stubLlm = new StubToolLlmClient(responses);
+        InvestigatorAgent agent = new InvestigatorAgent(stubLlm);
+
+        IncidentScenario scenario = new IncidentScenario(
+                ScenarioType.LATENCY_SPIKE,
+                "Latency",
+                "Secret",
+                List.of(),
+                List.of()
+        );
+
+        Anomaly anomaly = new Anomaly("latency", now, 500.0, 3.5);
+
+        LlmClientException ex = assertThrows(LlmClientException.class, () -> agent.investigate(scenario, List.of(anomaly)));
+        assertTrue(ex.getMessage().contains("Max tool-calling steps (6) exceeded"));
+    }
+
+    @Test
+    @DisplayName("Handle unknown tool name gracefully by returning error result and recovering")
+    void testUnknownToolHandling() {
+        String finalJson = """
+                {
+                  "rootCause": "Recovered from unknown tool",
+                  "confidence": 0.90,
+                  "evidence": ["Error handling unknown tool"],
+                  "recommendedAction": "Fix tool name"
+                }
+                """;
+
+        Instant now = Instant.now();
+        List<LlmResponse> responses = List.of(
+                new LlmResponse(null, List.of(
+                        new ToolCall("1", "unknownToolName", Map.of())
+                )),
+                new LlmResponse(finalJson)
+        );
+
+        StubToolLlmClient stubLlm = new StubToolLlmClient(responses);
+        InvestigatorAgent agent = new InvestigatorAgent(stubLlm);
+
+        IncidentScenario scenario = new IncidentScenario(
+                ScenarioType.MEMORY_LEAK,
+                "Memory",
+                "Secret",
+                List.of(),
+                List.of()
+        );
+
+        Anomaly anomaly = new Anomaly("mem", now, 90.0, 3.0);
+        InvestigationReport report = agent.investigate(scenario, List.of(anomaly));
+
+        assertEquals("Recovered from unknown tool", report.rootCause());
+    }
+
+    @Test
+    @DisplayName("Handle malformed arguments gracefully by returning error result and recovering")
+    void testMalformedArgumentsHandling() {
+        String finalJson = """
+                {
+                  "rootCause": "Recovered from malformed args",
+                  "confidence": 0.90,
+                  "evidence": ["Error handling malformed args"],
+                  "recommendedAction": "Fix arguments"
+                }
+                """;
+
+        Instant now = Instant.now();
+        List<LlmResponse> responses = List.of(
+                new LlmResponse(null, List.of(
+                        new ToolCall("1", "queryLogs", Map.of("from", "not-a-valid-timestamp"))
+                )),
+                new LlmResponse(finalJson)
+        );
+
+        StubToolLlmClient stubLlm = new StubToolLlmClient(responses);
+        InvestigatorAgent agent = new InvestigatorAgent(stubLlm);
+
+        IncidentScenario scenario = new IncidentScenario(
+                ScenarioType.LATENCY_SPIKE,
+                "Latency",
+                "Secret",
+                List.of(),
+                List.of()
+        );
+
+        Anomaly anomaly = new Anomaly("lat", now, 200.0, 3.0);
+        InvestigationReport report = agent.investigate(scenario, List.of(anomaly));
+
+        assertEquals("Recovered from malformed args", report.rootCause());
+    }
+
     // Stub LlmClient for testing
     private static class StubLlmClient implements LlmClient {
         private final String responseToReturn;
@@ -227,4 +377,27 @@ class InvestigatorAgentTest {
             return responseToReturn;
         }
     }
+
+    private static class StubToolLlmClient implements LlmClient {
+        private final List<LlmResponse> responses;
+        private int callIndex = 0;
+
+        StubToolLlmClient(List<LlmResponse> responses) {
+            this.responses = responses;
+        }
+
+        @Override
+        public String generate(String prompt) {
+            return generate(List.of(new LlmMessage("user", prompt)), List.of()).text();
+        }
+
+        @Override
+        public LlmResponse generate(List<LlmMessage> messages, List<ToolDefinition> tools) {
+            if (callIndex < responses.size()) {
+                return responses.get(callIndex++);
+            }
+            return new LlmResponse("{\"rootCause\":\"Default\",\"confidence\":0.9,\"evidence\":[],\"recommendedAction\":\"Fix\"}");
+        }
+    }
 }
+

@@ -27,7 +27,15 @@ public class SyntheticIncidentGenerator implements IncidentGenerator {
         String groundTruth = "Upstream Auth Service timeout causing retries and increased latency.";
         List<MetricPoint> metrics = new ArrayList<>();
         List<LogEntry> logs = new ArrayList<>();
+        List<DeploymentEvent> deployments = new ArrayList<>();
         Instant start = Instant.parse("2026-11-30T10:00:00Z");
+
+        deployments.add(new DeploymentEvent(
+                start.minus(Duration.ofHours(2)),
+                "auth-service",
+                "v1.2.3",
+                "Upgraded auth service token validation timeout settings"
+        ));
 
         // 100 points, spike at 70
         for (int i = 0; i < 100; i++) {
@@ -42,7 +50,7 @@ public class SyntheticIncidentGenerator implements IncidentGenerator {
             metrics.add(new MetricPoint("latency", ts, value));
         }
 
-        return new IncidentScenario(ScenarioType.LATENCY_SPIKE, name, groundTruth, metrics, logs);
+        return new IncidentScenario(ScenarioType.LATENCY_SPIKE, name, groundTruth, metrics, logs, deployments);
     }
 
     private IncidentScenario generateMemoryLeak() {
@@ -50,7 +58,15 @@ public class SyntheticIncidentGenerator implements IncidentGenerator {
         String groundTruth = "Unclosed FileHandle in SearchIndexer leads to gradual heap exhaustion.";
         List<MetricPoint> metrics = new ArrayList<>();
         List<LogEntry> logs = new ArrayList<>();
+        List<DeploymentEvent> deployments = new ArrayList<>();
         Instant start = Instant.parse("2026-11-30T10:00:00Z");
+
+        deployments.add(new DeploymentEvent(
+                start.minus(Duration.ofHours(5)),
+                "search-indexer",
+                "v2.0.1",
+                "Integrated new incremental indexing parser"
+        ));
 
         // 100 points, gradual increase
         for (int i = 0; i < 100; i++) {
@@ -62,7 +78,7 @@ public class SyntheticIncidentGenerator implements IncidentGenerator {
             }
         }
 
-        return new IncidentScenario(ScenarioType.MEMORY_LEAK, name, groundTruth, metrics, logs);
+        return new IncidentScenario(ScenarioType.MEMORY_LEAK, name, groundTruth, metrics, logs, deployments);
     }
 
     private IncidentScenario generateDbPoolExhaustion() {
@@ -70,7 +86,15 @@ public class SyntheticIncidentGenerator implements IncidentGenerator {
         String groundTruth = "Sudden traffic surge exceeding max pool size (50).";
         List<MetricPoint> metrics = new ArrayList<>();
         List<LogEntry> logs = new ArrayList<>();
+        List<DeploymentEvent> deployments = new ArrayList<>();
         Instant start = Instant.parse("2026-11-30T10:00:00Z");
+
+        deployments.add(new DeploymentEvent(
+                start.minus(Duration.ofDays(1)),
+                "order-service",
+                "v1.5.0",
+                "Scheduled weekly deployment"
+        ));
 
         // 100 points, rapid increase then plateau
         for (int i = 0; i < 100; i++) {
@@ -89,6 +113,6 @@ public class SyntheticIncidentGenerator implements IncidentGenerator {
             metrics.add(new MetricPoint("db_connections", ts, value));
         }
 
-        return new IncidentScenario(ScenarioType.DB_POOL_EXHAUSTION, name, groundTruth, metrics, logs);
+        return new IncidentScenario(ScenarioType.DB_POOL_EXHAUSTION, name, groundTruth, metrics, logs, deployments);
     }
 }
