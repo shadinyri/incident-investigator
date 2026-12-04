@@ -16,6 +16,7 @@ import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -108,6 +109,134 @@ class GeminiClientTest {
         GeminiClient client = new GeminiClient("gemini-2.5-flash", "test-api-key", stubClient, "https://localhost/api");
 
         assertThrows(LlmClientException.class, () -> client.generate("test"));
+    }
+
+    @Test
+    @DisplayName("Verify request JSON correctly serializes chat history and tool declarations")
+    void testGenerateWithToolsAndChatHistoryRequestJson() {
+        StubHttpClient stubClient = new StubHttpClient(200, "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"OK\"}]}}]}", null);
+        GeminiClient client = new GeminiClient("gemini-2.5-flash", "test-api-key", stubClient, "https://localhost/api");
+
+        List<LlmMessage> messages = List.of(
+                new LlmMessage("user", "Investigate alert"),
+                new LlmMessage("assistant", "Calling tool", List.of(new ToolCall("tc1", "queryLogs", Map.of("service", "auth")))),
+                new LlmMessage("tool", List.of(new ToolResult("tc1", "queryLogs", "Found logs")))
+        );
+        List<ToolDefinition> tools = List.of(
+                new ToolDefinition("queryLogs", "Query log entries", Map.of("type", "object"))
+        );
+
+        client.generate(messages, tools);
+
+        assertNotNull(stubClient.capturedRequest);
+        String requestBody = getBodyAsString(stubClient.capturedRequest);
+        assertTrue(requestBody.contains("contents"));
+        assertTrue(requestBody.contains("Investigate alert"));
+        assertTrue(requestBody.contains("functionCall"));
+        assertTrue(requestBody.contains("queryLogs"));
+        assertTrue(requestBody.contains("functionResponse"));
+        assertTrue(requestBody.contains("tools"));
+        assertTrue(requestBody.contains("functionDeclarations"));
+    }
+
+    @Test
+    @DisplayName("Successfully parse functionCall response into LlmResponse with ToolCall")
+    void testGenerateFunctionCallResponseParsing() {
+        String responseJson = """
+                {
+                  "candidates": [
+                    {
+                      "content": {
+                        "parts": [
+                          {
+                            "text": "Let me check logs."
+                          },
+                          {
+                            "functionCall": {
+                              "name": "queryLogs",
+                              "args": {
+                                "service": "auth-service"
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+                """;
+
+        StubHttpClient stubClient = new StubHttpClient(200, responseJson, null);
+        GeminiClient client = new GeminiClient("gemini-2.5-flash", "test-api-key", stubClient, "https://localhost/api");
+
+        LlmResponse response = client.generate(List.of(new LlmMessage("user", "Investigate")), List.of());
+
+        assertNotNull(response);
+        assertEquals("Let me check logs.", response.text());
+        assertNotNull(response.toolCalls());
+        assertEquals(1, response.toolCalls().size());
+        assertEquals("queryLogs", response.toolCalls().get(0).name());
+        assertEquals("auth-service", response.toolCalls().get(0).arguments().get("service"));
+    }
+
+    @Test
+    @DisplayName("Successfully parse text response into LlmResponse with text and empty toolCalls")
+    void testGenerateTextResponseParsing() {
+        String responseJson = """
+                {
+                  "candidates": [
+                    {
+                      "content": {
+                        "parts": [
+                          {
+                            "text": "Root cause identified: memory leak."
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+                """;
+
+        StubHttpClient stubClient = new StubHttpClient(200, responseJson, null);
+        GeminiClient client = new GeminiClient("gemini-2.5-flash", "test-api-key", stubClient, "https://localhost/api");
+
+        LlmResponse response = client.generate(List.of(new LlmMessage("user", "Report status")), List.of());
+
+        assertNotNull(response);
+        assertEquals("Root cause identified: memory leak.", response.text());
+        assertNotNull(response.toolCalls());
+        assertTrue(response.toolCalls().isEmpty());
+    }
+
+    private String getBodyAsString(HttpRequest request) {
+        if (request.bodyPublisher().isEmpty()) return "";
+        try {
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            request.bodyPublisher().get().subscribe(new java.util.concurrent.Flow.Subscriber<>() {
+                @Override
+                public void onSubscribe(java.util.concurrent.Flow.Subscription subscription) {
+                    subscription.request(Long.MAX_VALUE);
+                }
+                @Override
+                public void onNext(java.nio.ByteBuffer buffer) {
+                    byte[] bytes = new byte[buffer.remaining()];
+                    buffer.get(bytes);
+                    try {
+                        baos.write(bytes);
+                    } catch (IOException e) {
+                        // ignore
+                    }
+                }
+                @Override
+                public void onError(Throwable throwable) {}
+                @Override
+                public void onComplete() {}
+            });
+            return baos.toString(java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     @Test

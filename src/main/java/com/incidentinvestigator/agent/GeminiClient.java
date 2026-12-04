@@ -79,16 +79,73 @@ public class GeminiClient implements LlmClient {
         if (prompt == null) {
             throw new IllegalArgumentException("Prompt cannot be null");
         }
+        LlmResponse response = generate(List.of(new LlmMessage("user", prompt)), List.of());
+        return response.text() != null ? response.text() : "";
+    }
+
+    @Override
+    public LlmResponse generate(List<LlmMessage> messages, List<ToolDefinition> tools) {
+        if (messages == null || messages.isEmpty()) {
+            throw new IllegalArgumentException("Messages cannot be null or empty");
+        }
 
         try {
-            // Build Gemini REST API request body
-            Map<String, Object> requestBodyMap = Map.of(
-                    "contents", List.of(
-                            Map.of("parts", List.of(
-                                    Map.of("text", prompt)
-                            ))
-                    )
-            );
+            List<Map<String, Object>> contentsList = new java.util.ArrayList<>();
+            for (LlmMessage m : messages) {
+                String role = m.role();
+                String geminiRole = "user";
+                if ("assistant".equalsIgnoreCase(role) || "model".equalsIgnoreCase(role)) {
+                    geminiRole = "model";
+                } else if ("tool".equalsIgnoreCase(role) || "function".equalsIgnoreCase(role)) {
+                    geminiRole = "function";
+                }
+
+                List<Map<String, Object>> partsList = new java.util.ArrayList<>();
+
+                if (m.content() != null && !m.content().isEmpty()) {
+                    partsList.add(Map.of("text", m.content()));
+                }
+
+                if (m.toolCalls() != null && !m.toolCalls().isEmpty()) {
+                    for (ToolCall tc : m.toolCalls()) {
+                        Map<String, Object> args = tc.arguments() != null ? tc.arguments() : Map.of();
+                        partsList.add(Map.of("functionCall", Map.of("name", tc.name(), "args", args)));
+                    }
+                }
+
+                if (m.toolResults() != null && !m.toolResults().isEmpty()) {
+                    for (ToolResult tr : m.toolResults()) {
+                        Map<String, Object> responseMap = Map.of("result", tr.content() != null ? tr.content() : "");
+                        partsList.add(Map.of("functionResponse", Map.of("name", tr.name(), "response", responseMap)));
+                    }
+                }
+
+                if (partsList.isEmpty()) {
+                    partsList.add(Map.of("text", ""));
+                }
+
+                contentsList.add(Map.of("role", geminiRole, "parts", partsList));
+            }
+
+            Map<String, Object> requestBodyMap = new java.util.HashMap<>();
+            requestBodyMap.put("contents", contentsList);
+
+            if (tools != null && !tools.isEmpty()) {
+                List<Map<String, Object>> functionDeclarations = new java.util.ArrayList<>();
+                for (ToolDefinition td : tools) {
+                    Map<String, Object> fd = new java.util.HashMap<>();
+                    fd.put("name", td.name());
+                    if (td.description() != null) {
+                        fd.put("description", td.description());
+                    }
+                    if (td.parameters() != null) {
+                        fd.put("parameters", td.parameters());
+                    }
+                    functionDeclarations.add(fd);
+                }
+                requestBodyMap.put("tools", List.of(Map.of("functionDeclarations", functionDeclarations)));
+            }
+
             String jsonBody = objectMapper.writeValueAsString(requestBodyMap);
 
             HttpRequest request = HttpRequest.newBuilder()
@@ -108,7 +165,7 @@ public class GeminiClient implements LlmClient {
                 throw new LlmClientException("Gemini API request failed with HTTP status " + statusCode + ": " + responseBody);
             }
 
-            return parseResponseText(responseBody);
+            return parseLlmResponse(responseBody);
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -123,7 +180,7 @@ public class GeminiClient implements LlmClient {
         }
     }
 
-    private String parseResponseText(String responseBody) {
+    private LlmResponse parseLlmResponse(String responseBody) {
         try {
             JsonNode root = objectMapper.readTree(responseBody);
             JsonNode candidates = root.get("candidates");
@@ -142,13 +199,28 @@ public class GeminiClient implements LlmClient {
                 throw new LlmClientException("Invalid Gemini API response: missing or empty 'parts' array in content. Response: " + responseBody);
             }
 
-            JsonNode firstPart = parts.get(0);
-            JsonNode textNode = firstPart.get("text");
-            if (textNode == null || !textNode.isTextual()) {
-                throw new LlmClientException("Invalid Gemini API response: missing or non-textual 'text' field in part. Response: " + responseBody);
+            StringBuilder textBuilder = new StringBuilder();
+            List<ToolCall> toolCalls = new java.util.ArrayList<>();
+            int toolCallIndex = 0;
+
+            for (JsonNode part : parts) {
+                if (part.has("text")) {
+                    textBuilder.append(part.get("text").asText());
+                }
+                if (part.has("functionCall")) {
+                    JsonNode fc = part.get("functionCall");
+                    String name = fc.has("name") ? fc.get("name").asText() : "unknownTool";
+                    Map<String, Object> args = Map.of();
+                    if (fc.has("args") && fc.get("args").isObject()) {
+                        args = objectMapper.convertValue(fc.get("args"), Map.class);
+                    }
+                    String id = name + "-" + (++toolCallIndex);
+                    toolCalls.add(new ToolCall(id, name, args));
+                }
             }
 
-            return textNode.asText();
+            String text = textBuilder.length() > 0 ? textBuilder.toString() : null;
+            return new LlmResponse(text, toolCalls);
         } catch (LlmClientException e) {
             throw e;
         } catch (Exception e) {
