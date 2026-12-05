@@ -10,9 +10,12 @@ import com.incidentinvestigator.generator.MetricPoint;
 import com.incidentinvestigator.generator.ScenarioType;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -242,5 +245,123 @@ class IncidentEvaluatorTest {
         assertEquals(1.0, summary.accuracy());
         assertTrue(summary.results().get(0).rootCauseMatched());
         assertNull(summary.results().get(0).error());
+    }
+
+    @Test
+    @DisplayName("Checkpoint resume skips already-completed runs and does not increase LLM call count")
+    void testCheckpointResumeWithTempDir(@TempDir Path tempDir) {
+        Path checkpointFile = tempDir.resolve("checkpoint.jsonl");
+        AtomicInteger callCount = new AtomicInteger(0);
+        LlmClient stubLlm = prompt -> {
+            callCount.incrementAndGet();
+            return """
+                    {
+                      "rootCause": "Database timeout",
+                      "confidence": 0.90,
+                      "evidence": ["Timeout"],
+                      "recommendedAction": "Retry"
+                    }
+                    """;
+        };
+
+        RollingZScoreDetector detector = new RollingZScoreDetector(5, 2.0);
+        InvestigatorAgent agent = new InvestigatorAgent(stubLlm);
+        IncidentEvaluator evaluator = new IncidentEvaluator(detector, agent);
+
+        List<Integer> seeds = List.of(42);
+        EvaluationSummary summary1 = evaluator.evaluateMultiSeed(seeds, agent, "InvestigatorAgent", checkpointFile);
+        int callsAfterFirstRun = callCount.get();
+        assertTrue(callsAfterFirstRun > 0, "Should have made LLM calls on first run");
+
+        EvaluationSummary summary2 = evaluator.evaluateMultiSeed(seeds, agent, "InvestigatorAgent", checkpointFile);
+        int callsAfterResume = callCount.get();
+
+        assertEquals(callsAfterFirstRun, callsAfterResume, "Call count should not increase on resume");
+        assertEquals(summary1.totalScenarios(), summary2.totalScenarios());
+    }
+
+    @Test
+    @DisplayName("Failed run with error is not skipped on resume")
+    void testFailedRunCheckpointExclusion(@TempDir Path tempDir) {
+        Path checkpointFile = tempDir.resolve("checkpoint.jsonl");
+        AtomicInteger callCount = new AtomicInteger(0);
+        LlmClient stubLlm = prompt -> {
+            int current = callCount.incrementAndGet();
+            if (current == 1) {
+                throw new LlmClientException("Temporary failure");
+            }
+            return """
+                    {
+                      "rootCause": "Database timeout",
+                      "confidence": 0.90,
+                      "evidence": ["Timeout"],
+                      "recommendedAction": "Retry"
+                    }
+                    """;
+        };
+
+        RollingZScoreDetector detector = new RollingZScoreDetector(5, 2.0);
+        InvestigatorAgent agent = new InvestigatorAgent(stubLlm);
+        IncidentEvaluator evaluator = new IncidentEvaluator(detector, agent);
+
+        List<Integer> seeds = List.of(100);
+        EvaluationSummary summary1 = evaluator.evaluateMultiSeed(seeds, agent, "InvestigatorAgent", checkpointFile);
+        int callsAfterFirst = callCount.get();
+
+        EvaluationSummary summary2 = evaluator.evaluateMultiSeed(seeds, agent, "InvestigatorAgent", checkpointFile);
+        int callsAfterSecond = callCount.get();
+
+        assertTrue(callsAfterSecond > callsAfterFirst, "Failed runs should not be skipped; LLM should be called again");
+    }
+
+    @Test
+    @DisplayName("False Positive Rate calculation handles 0 healthy scenarios and non-zero healthy scenarios")
+    void testFalsePositiveRateCalculation() {
+        // Case A: 0 healthy scenarios -> FPR should be 0.0 (not NaN)
+        ScenarioEvalResult nonHealthyResult = new ScenarioEvalResult(
+                1, "InvestigatorAgent", ScenarioType.LATENCY_SPIKE, "Latency",
+                1, "Cause", "Wrong Cause", false, 0.8, 10L, null
+        );
+        EvaluationSummary summaryZeroHealthy = new EvaluationSummary(
+                1, 1, 0, 0.0, 0.8, List.of(nonHealthyResult)
+        );
+        assertEquals(0.0, summaryZeroHealthy.falsePositiveRate());
+
+        // Case B: Non-zero healthy scenarios (1 false positive out of 2 healthy scenarios = 0.5)
+        ScenarioEvalResult healthySuccess = new ScenarioEvalResult(
+                1, "InvestigatorAgent", ScenarioType.HEALTHY, "Healthy1",
+                0, "Normal", "System operating normally", true, 0.9, 10L, null
+        );
+        ScenarioEvalResult healthyFalsePositive = new ScenarioEvalResult(
+                1, "InvestigatorAgent", ScenarioType.HEALTHY, "Healthy2",
+                1, "Normal", "Unexpected anomaly detected", false, 0.7, 10L, null
+        );
+        EvaluationSummary summaryFpr = new EvaluationSummary(
+                2, 1, 1, 0.5, 0.8, List.of(healthySuccess, healthyFalsePositive)
+        );
+        assertEquals(0.5, summaryFpr.falsePositiveRate(), 0.001);
+    }
+
+    @Test
+    @DisplayName("Side-by-side comparison report formats correctly with Agent and Baseline metrics")
+    void testSideBySideComparisonReport() {
+        ScenarioEvalResult r1 = new ScenarioEvalResult(
+                1, "InvestigatorAgent", ScenarioType.LATENCY_SPIKE, "Lat", 1, "Cause", "Database timeout", true, 0.9, 15L, null
+        );
+        EvaluationSummary agentSummary = new EvaluationSummary(1, 1, 1, 1.0, 0.9, List.of(r1));
+
+        ScenarioEvalResult r2 = new ScenarioEvalResult(
+                1, "RegexBaselineInvestigator", ScenarioType.LATENCY_SPIKE, "Lat", 1, "Cause", "Wrong", false, 0.0, 5L, null
+        );
+        EvaluationSummary baselineSummary = new EvaluationSummary(1, 1, 0, 0.0, 0.0, List.of(r2));
+
+        String report = IncidentEvaluator.formatComparisonReport(agentSummary, baselineSummary);
+        assertNotNull(report);
+        assertTrue(report.contains("INVESTIGATOR PERFORMANCE COMPARISON REPORT"));
+        assertTrue(report.contains("Accuracy"));
+        assertTrue(report.contains("False Positive Rate (FPR)"));
+        assertTrue(report.contains("Avg Latency"));
+        assertTrue(report.contains("Agentic LLM"));
+        assertTrue(report.contains("Regex Baseline"));
     }
 }
