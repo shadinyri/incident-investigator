@@ -200,7 +200,7 @@ public class IncidentEvaluator {
 
     public EvaluationSummary evaluateRegexBaselineMultiSeed(List<Integer> seeds, Path checkpointPath) {
         RegexBaselineInvestigator baseline = new RegexBaselineInvestigator();
-        InvestigatorAgent baselineAdapter = new InvestigatorAgent(null) {
+        InvestigatorAgent baselineAdapter = new InvestigatorAgent(prompt -> "") {
             @Override
             public InvestigationReport investigate(IncidentScenario scenario, List<Anomaly> anomalies) {
                 return baseline.investigate(scenario, anomalies);

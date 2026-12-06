@@ -26,3 +26,4 @@ target/
 # virtual machine crash logs
 hs_err_pid*
 replay_pid*
+benchmark_checkpoint.jsonl

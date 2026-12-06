@@ -6,52 +6,52 @@ import com.incidentinvestigator.agent.LlmClientException;
 import com.incidentinvestigator.detector.RollingZScoreDetector;
 import com.incidentinvestigator.eval.EvaluationSummary;
 import com.incidentinvestigator.eval.IncidentEvaluator;
-import com.incidentinvestigator.generator.IncidentScenario;
-import com.incidentinvestigator.generator.ScenarioType;
-import com.incidentinvestigator.generator.SyntheticIncidentGenerator;
 
+import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
- * Main application entry point for the Incident Investigator system.
- * Instantiates components, generates synthetic incident scenarios, runs evaluation, and prints the report.
+ * Main application entry point for running the multi-seed Incident Investigator benchmark.
  */
 public class Main {
 
     public static void main(String[] args) {
-        System.out.println("Initializing Incident Investigator...");
+        int seedCount = 3;
+        if (args.length > 0) {
+            try {
+                seedCount = Math.max(1, Integer.parseInt(args[0]));
+            } catch (NumberFormatException e) {
+                System.err.println("Invalid seed count '" + args[0] + "', defaulting to 3.");
+            }
+        }
 
-        // 1. Instantiate GeminiClient (requires GEMINI_API_KEY environment variable)
+        List<Integer> seeds = IntStream.rangeClosed(1, seedCount).boxed().toList();
+        Path checkpointPath = Path.of("benchmark_checkpoint.jsonl");
+
+        System.out.println("Initializing Incident Investigator Benchmark...");
+        System.out.println("Seeds: " + seeds + " | Checkpoint: " + checkpointPath.toAbsolutePath());
+
         GeminiClient geminiClient;
         try {
             geminiClient = new GeminiClient();
         } catch (LlmClientException e) {
             System.err.println("Error initializing GeminiClient: " + e.getMessage());
-            System.err.println("Please set the GEMINI_API_KEY environment variable before running evaluation against the live Gemini API.");
+            System.err.println("Please set the GEMINI_API_KEY environment variable before running live evaluation.");
             return;
         }
 
-        // 2. Instantiate detector, agent, and evaluator
         RollingZScoreDetector detector = new RollingZScoreDetector(10, 2.0);
         InvestigatorAgent agent = new InvestigatorAgent(geminiClient);
         IncidentEvaluator evaluator = new IncidentEvaluator(detector, agent);
 
-        // 3. Generate all 3 scenarios from SyntheticIncidentGenerator with fixed seeds
-        SyntheticIncidentGenerator generator = new SyntheticIncidentGenerator(42L);
-        List<IncidentScenario> scenarios = List.of(
-                generator.generate(ScenarioType.LATENCY_SPIKE),
-                generator.generate(ScenarioType.MEMORY_LEAK),
-                generator.generate(ScenarioType.DB_POOL_EXHAUSTION)
-        );
+        System.out.println("\nRunning Agentic LLM evaluation...");
+        EvaluationSummary agentSummary = evaluator.evaluateMultiSeed(seeds, checkpointPath);
 
-        System.out.println("Generated " + scenarios.size() + " incident scenarios.");
+        System.out.println("\nRunning Regex Baseline evaluation...");
+        EvaluationSummary baselineSummary = evaluator.evaluateRegexBaselineMultiSeed(seeds, checkpointPath);
 
-        // 4. Run evaluation
-        System.out.println("Running evaluation...");
-        EvaluationSummary summary = evaluator.evaluate(scenarios);
-
-        // 5. Print formatted report
-        String report = evaluator.formatReport(summary);
-        System.out.println(report);
+        System.out.println(evaluator.formatReport(agentSummary));
+        System.out.println("\n" + IncidentEvaluator.formatComparisonReport(agentSummary, baselineSummary));
     }
 }

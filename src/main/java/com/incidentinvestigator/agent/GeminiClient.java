@@ -116,7 +116,7 @@ public class GeminiClient implements LlmClient {
                 if ("assistant".equalsIgnoreCase(role) || "model".equalsIgnoreCase(role)) {
                     geminiRole = "model";
                 } else if ("tool".equalsIgnoreCase(role) || "function".equalsIgnoreCase(role)) {
-                    geminiRole = "function";
+                    geminiRole = "user";
                 }
 
                 List<Map<String, Object>> partsList = new java.util.ArrayList<>();
@@ -128,7 +128,12 @@ public class GeminiClient implements LlmClient {
                 if (m.toolCalls() != null && !m.toolCalls().isEmpty()) {
                     for (ToolCall tc : m.toolCalls()) {
                         Map<String, Object> args = tc.arguments() != null ? tc.arguments() : Map.of();
-                        partsList.add(Map.of("functionCall", Map.of("name", tc.name(), "args", args)));
+                        Map<String, Object> partMap = new java.util.HashMap<>();
+                        partMap.put("functionCall", Map.of("name", tc.name(), "args", args));
+                        if (tc.thoughtSignature() != null && !tc.thoughtSignature().isEmpty()) {
+                            partMap.put("thoughtSignature", tc.thoughtSignature());
+                        }
+                        partsList.add(partMap);
                     }
                 }
 
@@ -267,7 +272,13 @@ public class GeminiClient implements LlmClient {
                         args = objectMapper.convertValue(fc.get("args"), Map.class);
                     }
                     String id = name + "-" + (++toolCallIndex);
-                    toolCalls.add(new ToolCall(id, name, args));
+                    String thoughtSignature = null;
+                    if (part.has("thoughtSignature") && !part.get("thoughtSignature").isNull()) {
+                        thoughtSignature = part.get("thoughtSignature").asText();
+                    } else if (part.has("thought_signature") && !part.get("thought_signature").isNull()) {
+                        thoughtSignature = part.get("thought_signature").asText();
+                    }
+                    toolCalls.add(new ToolCall(id, name, args, thoughtSignature));
                 }
             }
 
